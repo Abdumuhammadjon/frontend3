@@ -2,16 +2,45 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import axios from "axios";
 
-// Javoblar qoralamasi uchun localStorage kaliti (foydalanuvchiga bog'langan)
+// ---------- localStorage yordamchilari ----------
+// Barcha kalitlar "draft" bilan boshlanadi, shunda clearAllDrafts hammasini tozalaydi
+
+// Javoblar qoralamasi (foydalanuvchi + fan + sana bo'yicha)
 const getDraftKey = (subjectId, date) => {
   const userId = localStorage.getItem("userId");
   return `draftAnswers_${userId}_${subjectId}_${date}`;
 };
 
+// Tanlangan fan va sana (sahifa yangilansa tiklash uchun)
+const getSessionKey = () => {
+  const userId = localStorage.getItem("userId");
+  return `draftSession_${userId}`;
+};
+
+const SUBJECTS_CACHE_KEY = "draftSubjects";
+const getQuestionsCacheKey = (subjectId) => `draftQuestions_${subjectId}`;
+
+const readJSON = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+};
+
+const writeJSON = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.error("localStorage'ga yozishda xatolik", e);
+  }
+};
+
 // Barcha qoralamalarni o'chirish (logout yoki yangi login paytida chaqiring)
 export const clearAllDrafts = () => {
   Object.keys(localStorage)
-    .filter((key) => key.startsWith("draftAnswers_"))
+    .filter((key) => key.startsWith("draft"))
     .forEach((key) => localStorage.removeItem(key));
 };
 
@@ -81,7 +110,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Fanlarni olish
+  // Fanlarni olish (internet bo'lmasa keshdan olinadi)
   useEffect(() => {
     const fetchSubjects = async () => {
       setLoading(true);
@@ -90,8 +119,14 @@ export default function Home() {
           "https://backed1.onrender.com/api/subjects"
         );
         setSubjects(response.data);
+        writeJSON(SUBJECTS_CACHE_KEY, response.data);
       } catch (error) {
-        setError("Fanlarni yuklashda xatolik yuz berdi");
+        const cached = readJSON(SUBJECTS_CACHE_KEY);
+        if (cached) {
+          setSubjects(cached);
+        } else {
+          setError("Fanlarni yuklashda xatolik yuz berdi");
+        }
       } finally {
         setLoading(false);
       }
@@ -99,20 +134,36 @@ export default function Home() {
     fetchSubjects();
   }, []);
 
+  // Sahifa ochilganda oxirgi tanlangan fan, sana va savollarni tiklash
+  useEffect(() => {
+    const session = readJSON(getSessionKey());
+    if (!session || !session.subjectId) return;
+
+    const cachedQuestions = readJSON(getQuestionsCacheKey(session.subjectId));
+    if (!cachedQuestions) return;
+
+    setGroupedQuestions(groupQuestionsByDate(cachedQuestions));
+    setSelectedSubject(session.subjectId);
+    setSelectedDate(session.date || null);
+  }, []);
+
+  // Fan yoki sana o'zgarganda sessiyani saqlash
+  useEffect(() => {
+    if (!selectedSubject) return;
+    writeJSON(getSessionKey(), {
+      subjectId: selectedSubject,
+      date: selectedDate,
+    });
+  }, [selectedSubject, selectedDate]);
+
   // Sana tanlanganda saqlangan javoblarni qayta tiklash
   useEffect(() => {
     if (!selectedSubject || !selectedDate) return;
-    try {
-      const saved = localStorage.getItem(
-        getDraftKey(selectedSubject, selectedDate)
-      );
-      setSelectedOptions(saved ? JSON.parse(saved) : {});
-    } catch (e) {
-      console.error("Qoralamani o'qishda xatolik", e);
-    }
+    const saved = readJSON(getDraftKey(selectedSubject, selectedDate));
+    setSelectedOptions(saved || {});
   }, [selectedSubject, selectedDate]);
 
-  // Tanlangan fanga savollarni olish
+  // Tanlangan fanga savollarni olish (internet bo'lmasa keshdan olinadi)
   const fetchQuestions = async (subjectId) => {
     setLoading(true);
     setError(null);
@@ -122,10 +173,17 @@ export default function Home() {
       const response = await axios.get(
         `https://backed1.onrender.com/api/subject/${subjectId}`
       );
+      writeJSON(getQuestionsCacheKey(subjectId), response.data);
       setSelectedSubject(subjectId);
       setGroupedQuestions(groupQuestionsByDate(response.data));
     } catch (error) {
-      setError("Savollarni yuklashda xatolik yuz berdi");
+      const cached = readJSON(getQuestionsCacheKey(subjectId));
+      if (cached) {
+        setSelectedSubject(subjectId);
+        setGroupedQuestions(groupQuestionsByDate(cached));
+      } else {
+        setError("Savollarni yuklashda xatolik yuz berdi");
+      }
     } finally {
       setLoading(false);
     }
@@ -138,15 +196,8 @@ export default function Home() {
         ...prev,
         [questionId]: { questionId, variantId, variantText },
       };
-      try {
-        if (selectedSubject && selectedDate) {
-          localStorage.setItem(
-            getDraftKey(selectedSubject, selectedDate),
-            JSON.stringify(next)
-          );
-        }
-      } catch (e) {
-        console.error("Qoralamani saqlashda xatolik", e);
+      if (selectedSubject && selectedDate) {
+        writeJSON(getDraftKey(selectedSubject, selectedDate), next);
       }
       return next;
     });
@@ -202,8 +253,9 @@ export default function Home() {
         testDate,
       });
 
-      // Serverga muvaffaqiyatli yuborilgach, qoralamani o'chirish
+      // Serverga muvaffaqiyatli yuborilgach, qoralama va sessiyani o'chirish
       localStorage.removeItem(getDraftKey(selectedSubject, selectedDate));
+      localStorage.removeItem(getSessionKey());
       setSelectedOptions({});
 
       alert("Javoblar muvaffaqiyatli saqlandi!");
