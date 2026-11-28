@@ -2,6 +2,19 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import axios from "axios";
 
+// Javoblar qoralamasi uchun localStorage kaliti (foydalanuvchiga bog'langan)
+const getDraftKey = (subjectId, date) => {
+  const userId = localStorage.getItem("userId");
+  return `draftAnswers_${userId}_${subjectId}_${date}`;
+};
+
+// Barcha qoralamalarni o'chirish (logout yoki yangi login paytida chaqiring)
+export const clearAllDrafts = () => {
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith("draftAnswers_"))
+    .forEach((key) => localStorage.removeItem(key));
+};
+
 // Savol komponenti
 const Question = ({ question, selectedOptions, handleOptionChange }) => {
   return (
@@ -86,6 +99,19 @@ export default function Home() {
     fetchSubjects();
   }, []);
 
+  // Sana tanlanganda saqlangan javoblarni qayta tiklash
+  useEffect(() => {
+    if (!selectedSubject || !selectedDate) return;
+    try {
+      const saved = localStorage.getItem(
+        getDraftKey(selectedSubject, selectedDate)
+      );
+      setSelectedOptions(saved ? JSON.parse(saved) : {});
+    } catch (e) {
+      console.error("Qoralamani o'qishda xatolik", e);
+    }
+  }, [selectedSubject, selectedDate]);
+
   // Tanlangan fanga savollarni olish
   const fetchQuestions = async (subjectId) => {
     setLoading(true);
@@ -105,12 +131,25 @@ export default function Home() {
     }
   };
 
-  // Javob tanlash
+  // Javob tanlash (har bir tanlov darhol localStorage'ga yoziladi)
   const handleOptionChange = (questionId, variantId, variantText) => {
-    setSelectedOptions((prev) => ({
-      ...prev,
-      [questionId]: { questionId, variantId, variantText },
-    }));
+    setSelectedOptions((prev) => {
+      const next = {
+        ...prev,
+        [questionId]: { questionId, variantId, variantText },
+      };
+      try {
+        if (selectedSubject && selectedDate) {
+          localStorage.setItem(
+            getDraftKey(selectedSubject, selectedDate),
+            JSON.stringify(next)
+          );
+        }
+      } catch (e) {
+        console.error("Qoralamani saqlashda xatolik", e);
+      }
+      return next;
+    });
   };
 
   // Javoblarni saqlash
@@ -162,6 +201,10 @@ export default function Home() {
         subjectId: selectedSubject,
         testDate,
       });
+
+      // Serverga muvaffaqiyatli yuborilgach, qoralamani o'chirish
+      localStorage.removeItem(getDraftKey(selectedSubject, selectedDate));
+      setSelectedOptions({});
 
       alert("Javoblar muvaffaqiyatli saqlandi!");
       router.push({
